@@ -4,7 +4,7 @@ In 2025, NATO allies agreed to spend 3.5% of GDP on core defense by 2035. I look
 
 I compared each ally's spending trend from 2014 to 2025 with the pace it needs from here. I also flagged three things that could slow an ally down: strained public finances, low public support for more spending, and distance from Russia.
 
-![Pace of each ally against the pace it needs](figures/pace_vs_required.jpg)
+![Pace of each ally against the pace it needs](pace_vs_required.jpg)
 
 ## Findings
 
