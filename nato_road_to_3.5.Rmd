@@ -1,0 +1,268 @@
+---
+title: "Road to 3.5%: Which NATO Allies Will Reach the 2035 Defense Spending Target?"
+author: "Mikael Gandilyan"
+date: "2026-11-09"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Data
+
+# Nato Defense Share
+```{r}
+library(tidyverse)   # data wrangling (dplyr, tidyr, stringr)
+library(readxl)      # reads Excel files directly
+ 
+raw <- read_excel("def-exp-2026-en.xlsx", sheet = "Table 3", range = "A4:M35")   # year header + 31 allies, skips NATO totals
+ 
+nato <- raw %>%
+  rename(country = 1) %>%                                          # name the first column
+  mutate(country = str_remove(country, "\\*")) %>%                 # drop the asterisk in "Slovenia*"
+  pivot_longer(-country, names_to = "year", values_to = "defshare") %>%   # one row per ally-year
+  mutate(year = as.integer(str_remove(year, "e")))                 # "2025e" -> 2025, estimates kept as normal data
+ 
+dim(nato)                                                          # should be 372 rows (31 allies x 12 years), 3 columns
+write.csv(nato, "nato_defshare.csv", row.names = FALSE)            # optional CSV copy of the data
+```
+
+# IMF Economic Indicators
+```{r}
+raw <- read_csv("dataset_2026-11-09T18_29_12.353245288Z_DEFAULT_INTEGRATION_IMF.RES_WEO_9.0.0.csv")   # IMF WEO file, one row per country-indicator
+
+imf <- raw %>%
+  filter(str_detect(SERIES_CODE, "GGXWDG_NGDP|GGXCNL_NGDP")) %>%# keep gross debt and net lending/borrowing (% of GDP)
+  separate(SERIES_CODE, c("ally", "series", "freq"), sep = "\\.") %>% # "POL.GGXWDG_NGDP.A" -> ally, series, freq
+  select(ally, series, `2014`:`2025`) %>%                     # keep ally, series and years 2014-2025
+  pivot_longer(-c(ally, series), names_to = "year", values_to = "value") %>%   # one row per ally-series-year
+  pivot_wider(names_from = series, values_from = value) %>%             # debt and balance side by side
+  rename(debt = GGXWDG_NGDP, balance = GGXCNL_NGDP) %>%                 # clear variable names
+  mutate(year = as.integer(year))                                       # year as a number
+
+dim(imf)                                    # should be 2508 rows (209 countries x 12 years), 4 columns
+write_csv(imf, "imf_fiscal.csv")                                          # save the CSV
+```
+
+# Distance/Threat Indicator Data
+```{r}
+library(sf)               # map points and distances (add to the first chunk with the other libraries)
+library(rnaturalearth)    # country borders from Natural Earth (rnaturalearthdata must also be installed)
+
+capitals <- tribble(      # one row per ally: ISO code, then capital longitude and latitude
+  ~ally, ~lon,   ~lat,
+  "ALB",  19.82, 41.33,   # Tirana
+  "BEL",   4.35, 50.85,   # Brussels
+  "BGR",  23.32, 42.70,   # Sofia
+  "CAN", -75.70, 45.42,   # Ottawa
+  "HRV",  15.98, 45.81,   # Zagreb
+  "CZE",  14.42, 50.09,   # Prague
+  "DNK",  12.57, 55.68,   # Copenhagen
+  "EST",  24.75, 59.44,   # Tallinn
+  "FIN",  24.94, 60.17,   # Helsinki
+  "FRA",   2.35, 48.86,   # Paris
+  "DEU",  13.40, 52.52,   # Berlin
+  "GRC",  23.73, 37.98,   # Athens
+  "HUN",  19.04, 47.50,   # Budapest
+  "ITA",  12.50, 41.90,   # Rome
+  "LVA",  24.11, 56.95,   # Riga
+  "LTU",  25.28, 54.69,   # Vilnius
+  "LUX",   6.13, 49.61,   # Luxembourg
+  "MNE",  19.26, 42.44,   # Podgorica
+  "NLD",   4.90, 52.37,   # Amsterdam
+  "MKD",  21.43, 42.00,   # Skopje
+  "NOR",  10.75, 59.91,   # Oslo
+  "POL",  21.01, 52.23,   # Warsaw
+  "PRT",  -9.14, 38.72,   # Lisbon
+  "ROU",  26.10, 44.43,   # Bucharest
+  "SVK",  17.11, 48.15,   # Bratislava
+  "SVN",  14.51, 46.06,   # Ljubljana
+  "ESP",  -3.70, 40.42,   # Madrid
+  "SWE",  18.07, 59.33,   # Stockholm
+  "TUR",  32.86, 39.93,   # Ankara
+  "GBR",  -0.13, 51.51,   # London
+  "USA",  -77.04, 38.91   # Washington, D.C.
+)
+
+russia <- ne_countries(scale = "medium", country = "Russia", returnclass = "sf")   # Russia's borders, Kaliningrad included
+
+distance <- capitals %>%
+  st_as_sf(coords = c("lon", "lat"), crs = 4326) %>%            # turn the coordinates into map points
+  mutate(distance = as.numeric(st_distance(geometry, russia)) / 1000) %>%     # metres to nearest Russian territory -> km
+  st_drop_geometry() %>%                                                 # back to a plain table
+  select(ally, distance)                                                 # keep ally and distance only
+
+dim(distance)                                # should be 31 rows, 2 columns
+distance %>% arrange(distance)               # closest allies first, for a quick sanity check
+write_csv(distance, "distance.csv")          # save the CSV
+```
+
+# Public Opinion Support Data
+
+Constructed using NATO Annual Tracking Survey report PDFs uploaded to Claude.
+
+# Loading and joining the data to create final data file
+```{r}
+nato <- read_csv("nato_defshare.csv")       # defence spending, one row per country-year
+allies <- read_csv("allies.csv")            # crosswalk: country name -> ISO code
+imf <- read_csv("imf_fiscal.csv")           # debt and balance, one row per ally-year
+support <- read_csv("nato_support.csv")     # public support, one row per surveyed ally-year
+distance <- read_csv("distance.csv")        # km to Russia, one row per ally
+
+nato_data <- nato %>%
+  left_join(allies, by = "country") %>%             # add the ISO code (ally) to the NATO table
+  left_join(imf, by = c("ally", "year")) %>%        # add debt and balance
+  left_join(support, by = c("ally", "year")) %>%    # add support (NA in years with no survey)
+  left_join(distance, by = "ally") %>%              # add distance (same value in every year)
+  relocate(ally)                                    # put ally in the first column
+
+dim(nato_data)                                      # should be 372 rows (31 allies x 12 years), 8 columns
+colSums(is.na(nato_data))                           # NAs per column: only support should have any
+write_csv(nato_data, "nato_data.csv")               # save the combined dataset
+```
+
+# Fiscal flag
+
+```{r}
+#install.packages("ggrepel")
+library(ggrepel)
+
+fiscal <- nato_data %>%
+  filter(year == 2025)                    # latest year: each ally's current fiscal position
+
+ggplot(fiscal, aes(x = debt, y = balance, label = ally)) +
+  geom_vline(xintercept = 60, linetype = "dashed") +    # EU debt reference value (60% of GDP)
+  geom_hline(yintercept = -3, linetype = "dashed") +    # EU deficit reference value (-3% of GDP)
+  geom_point() +                                        # one point per ally
+  geom_text_repel(size = 3) +                       # ally codes, pushed apart so they don't overlap
+  annotate("text", x = 145, y = -8.5, hjust = 1,
+           label = "Limited fiscal room", fontface = "italic") +    # label the flagged corner (high debt, large deficit)
+  labs(x = "Gross debt (% of GDP), 2025",
+       y = "Net lending/borrowing (% of GDP), 2025",
+       title = "Fiscal room of NATO allies, 2025") +    # axis and plot titles
+  theme_minimal()                                       # clean background
+```
+
+This chunk plots each ally's 2025 general government gross debt (x-axis) against its net lending/borrowing (y-axis), both as a percentage of GDP. The dashed lines mark the European Union's fiscal reference values: debt of 60% of GDP and a deficit of 3% of GDP. These values were set in the Maastricht Treaty (1992), now sit in Article 126 of the Treaty on the Functioning of the EU, and are enforced through the Stability and Growth Pact. The two numbers are linked: with nominal growth of about 5% a year, a 3% deficit keeps debt stable at 60% of GDP. Allies in the bottom-right corner exceed both values and have the least fiscal room. The plot shows that debt and deficits capture different things. Greece has the highest debt (147%) but runs a surplus, while Poland and Romania have moderate debt but deficits above 7%. Norway's large surplus, driven by oil revenue, sits far above every other ally.
+
+```{r}
+fiscal <- fiscal %>%
+  mutate(fiscal_flag = as.integer(debt > 60 & balance < -3))   # 1 = debt above 60% AND deficit worse than -3% of GDP, else 0
+
+sum(fiscal$fiscal_flag)                                          # should be 10 flagged allies
+fiscal %>% filter(fiscal_flag == 1) %>% select(ally, debt, balance)   # list them to check against the scatterplot
+```
+
+This chunk creates the fiscal flag, coded 1 when an ally's 2025 debt exceeds 60% of GDP and its deficit exceeds 3% of GDP, and 0 otherwise. Ten allies are flagged: Belgium, Finland, France, Hungary, Italy, Montenegro, Romania, Slovakia, the United Kingdom and the United States. The EU reference values were chosen because they are widely recognized and were not derived from this dataset. They bind legally only on EU members, so for the eight non-EU allies they serve as an outside benchmark. Since 2025, the EU has also let 16 member states exceed the deficit limit by up to 1.5% of GDP for defense spending. The flag therefore measures how stretched an ally's finances already are, not whether EU rules legally block higher defense spending. Strict inequalities follow the EU wording of debt and deficits "exceeding" the values. Several allies sit near the lines: Italy (−3.1) and Romania (60.4) are flagged, while Poland (59.7) and Germany (−2.9) fall just short. These are the borderline calls for the sensitivity check.
+
+# Support flag
+```{r}
+support_avg <- nato_data %>%
+  filter(!is.na(support)) %>%                            # every surveyed year: 2019-2023, or 2022-2023 for Finland and Sweden
+  group_by(ally) %>%                                     # one summary per ally
+  summarise(low = min(support), high = max(support),     # lowest and highest survey value, for the grey bar
+            support = mean(support))                     # average across all available waves
+
+cutoff <- quantile(support_avg$support, 1/3)             # lowest-third cutoff (should be 26.4)
+
+ggplot(support_avg, aes(x = support, y = reorder(ally, support))) +    # allies sorted by average support
+  geom_linerange(aes(xmin = low, xmax = high), color = "grey70") +     # range across the survey waves
+  geom_point(aes(color = support < cutoff), size = 2) +                # average, red if in the lowest third
+  geom_vline(xintercept = cutoff, linetype = "dashed") +               # the cutoff
+  scale_color_manual(values = c(`FALSE` = "grey40", `TRUE` = "firebrick"),
+                     labels = c("Not flagged", "Low support")) +       # point colors and legend labels
+  labs(x = "Share saying their country should spend more (%), 2019-2023 average",
+       y = NULL, color = NULL,
+       title = "Public support for higher defense spending") +         # titles
+  theme_minimal()                                                      # clean background
+```
+
+This chunk averages each ally's share of respondents saying their country should spend more on defense across all of NATO's available survey waves: 2019–2023 for most allies, and 2022–2023 for Finland and Sweden, which were first surveyed in 2022. Using every wave gives a steadier picture of each public's views than any single year, though Finland's and Sweden's averages cover only the years after Russia's full-scale invasion of Ukraine, when support was higher everywhere. Each dot is an ally's average, the grey bar spans its lowest and highest survey values, and the dashed line marks the lowest-third cutoff of 26.4%. Support is highest in Sweden (53.5%), Bulgaria and Türkiye, and lowest in Luxembourg (18.4%), Slovenia and Slovakia. Albania and Montenegro show the widest bars, ranging from 9% to 70% and from 10% to 40%, which reflects their smaller survey samples of about 500 respondents.
+
+```{r}
+support_avg <- support_avg %>%
+  mutate(support_flag = as.integer(support < cutoff))    # 1 = below the lowest-third cutoff (26.4), else 0
+
+fiscal <- fiscal %>%
+  select(-support) %>%                                   # drop the 2025 support column (all NA: no survey that year)
+  left_join(select(support_avg, ally, support, support_flag), by = "ally")   # add the all-years average and the flag
+
+sum(fiscal$support_flag)                                 # should be 9 flagged allies
+fiscal %>% filter(support_flag == 1) %>% select(ally, support)   # list them to check against the dot plot
+```
+
+This chunk creates the support flag, coded 1 when an ally's average falls below the lowest-third cutoff of 26.4%, and 0 otherwise. Unlike the fiscal flag, support has no outside benchmark, so the cutoff is relative: it marks the third of allies whose publics are least in favor of higher spending. Nine allies are flagged: Canada, Croatia, Estonia, Italy, Latvia, Luxembourg, Montenegro, Slovakia and Slovenia. Only nine allies are flagged because Hungary and Spain sit exactly at 26.4%, and the rule uses "below," not "at or below." Latvia and Estonia (25.8%) and Canada (25.4%) fall within a point of the cutoff, well inside the surveys' indicative ±3-point margin, so they are borderline calls, as are Hungary, Spain and the volatile Montenegro. The flagged Baltic states also show that low support for spending more can reflect spending that is already high: Estonia and Latvia had just reached 2% of GDP in 2019–2021, when their support was lowest. Three allies now carry both the fiscal and support flags: Italy, Montenegro and Slovakia.
+
+# Threat flag
+
+```{r}
+threshold <- 1200                # km: cutoff in the gap between Albania (1,120) and France (1,338)
+
+ggplot(filter(fiscal, ally != "USA"),
+       aes(x = distance, y = reorder(ally, distance))) +# all allies except the US, sorted by distance
+  geom_point(aes(color = distance > threshold), size = 2) +# one dot per ally, red if beyond the cutoff
+  geom_vline(xintercept = threshold, linetype = "dashed") +            # the cutoff
+  scale_x_continuous(breaks = seq(0, 6000, 1000)) +                    # regular km axis, a tick every 1,000 km
+  scale_color_manual(values = c(`FALSE` = "grey40", `TRUE` = "firebrick"),
+                     labels = c("Not flagged", "Low exposure")) +      # point colors and legend labels
+  labs(x = "Distance from capital to nearest Russian territory (km)",
+       y = NULL, color = NULL,
+       title = "Proximity to Russia") +                                # titles
+  theme_minimal()                                                      # clean background                                                  # clean background
+```
+
+This chunk plots each ally's straight-line distance from its capital to the nearest point of Russian territory, including Kaliningrad, sorted from closest to farthest on a regular kilometer axis. Canada (5,546 km) sits far to the right, well apart from every European ally, which compresses the European allies into the left side of the plot. Five allies sit within about 250 km of Russia: Lithuania, Finland, Estonia, Latvia and Poland. Germany, Denmark and Sweden follow at roughly 460–480 km, closer than their location in Europe suggests because of Kaliningrad. Nine allies form a tight cluster between about 970 and 1,120 km, from North Macedonia to Albania, and the largest gap among European allies falls between Italy (1,491 km) and Spain (2,327 km). The dashed line marks a cutoff of 1,200 km, and allies beyond it are shown in red as having low exposure to Russia.
+
+```{r}
+fiscal <- fiscal %>%
+  mutate(threat_flag = as.integer(distance > threshold & ally != "USA"))   # 1 = capital more than 1,200 km from Russia; US = 0 (borders Russia across the Bering Strait)
+
+sum(fiscal$threat_flag)                                             # should be 6 flagged allies
+fiscal %>% filter(threat_flag == 1) %>% select(ally, distance)      # list them to check against the plot
+```
+
+This chunk codes the threat flag as 1 when an ally's capital lies more than 1,200 km from Russia. Six allies are flagged: Canada, France, Italy, Portugal, Spain and the United Kingdom. The United States is set to 0 because it borders Russia across the Bering Strait. The cutoff falls in the gap between Albania (1,120 km) and France (1,338 km). Because the distances contain other gaps, this is a judgment call, and the sensitivity check tests it against alternative rules.
+
+# Scatterplot
+
+Pace, tiers, and headwinds
+```{r}
+tiers <- nato_data %>%
+  group_by(ally) %>%                                          # one row per ally
+  summarise(y2025 = defshare[year == 2025],                   # 2025 spending share
+            pace = coef(lm(defshare ~ year))[2]) %>%          # demonstrated pace: slope of the best-fit line, 2014-2025
+  mutate(reqpace = (3.5 - y2025) / 10,       # required pace: yearly change needed to hit 3.5% by 2035
+         ratio = reqpace / pace,                        # how much faster the ally must go than it has
+         tier = case_when(y2025 >= 3.5 ~ "Already there",     # already at or above the target
+                          pace <= 0    ~ "Unlikely",          # spending share trending down
+                          ratio <= 1   ~ "On track",          # recent pace is enough
+                          ratio <= 2   ~ "Stretch",           # needs up to twice the recent pace
+                          TRUE         ~ "Unlikely"),         # needs more than twice the recent pace
+         tier = factor(tier, levels = c("Already there", "On track", "Stretch", "Unlikely")))   # fixed tier order
+
+fiscal <- fiscal %>%
+  left_join(tiers, by = "ally") %>%                        # add pace, ratio and tier to the ally table
+  mutate(headwinds = fiscal_flag + support_flag + threat_flag)      # number of flags, 0 to 3
+
+count(fiscal, tier)        # should be 4 Already there, 6 On track, 7 Stretch, 14 Unlikely
+count(fiscal, headwinds)   # should be 13 with 0, 12 with 1, 5 with 2, 1 with 3
+```
+
+Scatterplot
+```{r}
+ggplot(filter(fiscal, tier != "Already there"), aes(x = reqpace, y = pace)) +   # allies still below 3.5%
+  geom_hline(yintercept = 0, color = "grey70") +                     # below this line: spending share trending down
+  geom_abline(slope = 1, linetype = "dashed") +                      # ratio 1.0: On track above, Stretch below
+  geom_abline(slope = 0.5, linetype = "dotted") +                    # ratio 2.0: Stretch above, Unlikely below
+  geom_point(aes(fill = factor(headwinds)), shape = 21, size = 6) +  # one circle per ally, shaded by headwinds
+  geom_text(aes(label = headwinds), size = 3) +                      # headwinds count inside the circle
+  geom_text_repel(aes(label = ally), size = 3, box.padding = 0.6) +  # ally codes next to the circles
+  scale_fill_brewer(palette = "OrRd") +                              # light = few headwinds, dark = many
+  labs(x = "Required pace, 2025-2035 (points of GDP per year)",
+       y = "Demonstrated pace, 2014-2025 (points of GDP per year)",
+       fill = "Headwinds",
+       title = "Pace toward the 3.5% target",
+       caption = "Not shown: Estonia, Latvia, Lithuania and Poland, already at or above 3.5% in 2025.") +   # titles and note
+  theme_minimal()                                                    # clean background                                                  # clean background
+```
